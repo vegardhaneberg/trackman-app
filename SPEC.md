@@ -27,6 +27,18 @@ Facts from the sample file (979 rows, 14 activities; 544 unique non-putt shots a
 - Many fields are sparse (club speed and impact location are missing on a large share of shots). Empty cell = missing, never 0.
 - `swingPlane`, `swingDirection`, `dynamicLie`, `bay` are always empty — ignored.
 
+## Getting data from Trackman
+
+Trackman has no export, so the app ships a **bookmarklet** (`app/src/export/trackman-export.js`, minified at build time by a small Vite plugin, `?minified` import). The Export guide ("How to export") has a draggable "Trackman export" button. Desktop only; friends never open DevTools.
+
+- **Setup, once:** drag the button to the bookmarks bar. React blocks `javascript:` hrefs, so the URL is set on the DOM node; clicking the button in the app only shows "drag it instead". `__APP_ORIGIN__` in the script is replaced with the app's own origin, so the bookmark sends to whichever deployment it came from.
+- **Each time:** click the bookmark on portal.trackmangolf.com. A panel (English) appears at once and shows every step and error in it, never only in the console. It finds the portal's login (stored token, or the login cookie; if neither works, it asks the friend to click a filter at the top of the Activities page and copies the auth from the portal's own GraphQL calls). The DevTools "paste the Authorization header" fallback is gone; on failure it says to reload the portal and click again.
+- **Picker:** lists all activities (filter by type, Select new / all shown / none). Sessions the app already had at the last sync are marked "Already imported" and unchecked, the rest checked. The bookmarklet remembers the app's session list in the portal's localStorage (`trackman-insights:known`, with the username) from the last handshake; on the first run nothing is known and everything is checked. A `COURSE_PLAY` round counts as imported if a stored `SIMULATOR` session started within 6 hours of it, since the app stores rounds under the simulator copy's id.
+- **Send to Trackman Insights:** opens the app in a named tab (`trackman-insights-import`, reused across runs) at `#from-trackman=<portal origin>`, straight from the click so pop-up blockers allow it, then fetches the selected sessions and hands over the same shots CSV the upload reads. The app imports it with the normal merge and shows the usual summary; the panel shows it too. The tab is opened on Send rather than when the bookmark is clicked, so the friend stays on the portal while picking.
+- **postMessage protocol** (`app/src/lib/bridge.ts`): app → portal `ready {username, sessions}` on connect and in answer to every `hello`; portal → app `hello` every second until answered (the app may be on its login screen; it connects once the user's shots are loaded), `progress {done, total}`, `shots {csv}`; app → portal `imported {added, newSessions, updated, username, sessions}` or `failed {message}`. The app accepts messages only from `window.opener` on an `https://*.trackmangolf.com` origin; the bookmarklet only from the tab it opened, on the app's origin. CSVs over 50 MB are ignored.
+- **Fallbacks:** "Download CSV instead" in the panel saves `trackman-shots-<date>.csv` for the app's Upload CSV, which stays as a secondary action. It covers a blocked pop-up, a browser that keeps the two tabs apart (`window.opener` missing: the app says so), or a closed tab.
+- The script uses Trackman's unofficial GraphQL API and drops fields the API no longer has (logged in the console).
+
 ## Data model & storage
 
 - A **session** = one `activity_id`. Label: `<date of activity_time> · <kind>`.
@@ -94,4 +106,4 @@ Vite + React + TypeScript, Papa Parse (CSV), custom SVG charts with `d3-scale`/`
 
 ## Out of scope (v1)
 
-Passwords or real authentication, offline use, migrating old IndexedDB data, pushing shots straight from the Trackman export script, custom domain, CI, tests, error tracking, imperial units, left-handed mode, manual per-shot exclusion, sharing/export.
+Passwords or real authentication, offline use, migrating old IndexedDB data, mobile export, custom domain, CI, tests, error tracking, imperial units, left-handed mode, manual per-shot exclusion, sharing/export.

@@ -922,6 +922,33 @@ a.button {
   margin-top: 8px;
 }
 
+.guide-sub {
+  margin: 18px 0 10px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+/* The draggable bookmarklet: looks like a button, but it's a link so it can be dropped on the bookmarks bar. */
+a.bookmarklet {
+  display: inline-block;
+  padding: 8px 14px;
+  border-radius: 8px;
+  border: 1px dashed var(--highlight);
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 600;
+  text-decoration: none;
+  cursor: grab;
+}
+
+a.bookmarklet:active {
+  cursor: grabbing;
+}
+
+.steps p.hint {
+  color: var(--highlight);
+}
+
 kbd,
 code {
   font: 12px ui-monospace, SFMono-Regular, Menlo, monospace;

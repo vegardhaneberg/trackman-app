@@ -1,113 +1,119 @@
-import { useState } from 'react'
-import script from '../export/trackman-export.js?raw'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import source from '../export/trackman-export.js?raw'
+import minified from '../export/trackman-export.js?minified'
 
 const PORTAL_URL = 'https://portal.trackmangolf.com/activities'
 
-export function ExportGuide({ onUpload }: { onUpload: () => void }) {
-  const [copied, setCopied] = useState(false)
-  const [showScript, setShowScript] = useState(false)
+/** The bookmark's URL: the export script, pointed at this app's origin. */
+function bookmarkletUrl(): string {
+  const code = minified.replaceAll('__APP_ORIGIN__', location.origin)
+  // `void 0` so the browser doesn't replace the portal page with the script's result.
+  return 'javascript:' + encodeURIComponent(`${code};void 0`)
+}
 
-  async function copy() {
-    await navigator.clipboard.writeText(script)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
-  }
+export function ExportGuide({ onUpload }: { onUpload: () => void }) {
+  const [showScript, setShowScript] = useState(false)
+  const [hint, setHint] = useState(false)
+  const link = useRef<HTMLAnchorElement>(null)
+  const url = useMemo(() => bookmarkletUrl(), [])
+
+  // React refuses `javascript:` hrefs, so the link gets its URL directly on the DOM node.
+  useEffect(() => {
+    link.current?.setAttribute('href', url)
+  }, [url])
 
   return (
     <main className="guide">
       <section className="card">
         <header className="card-head">
-          <h2>Export your data from Trackman</h2>
+          <h2>Get your shots from Trackman</h2>
           <p className="muted">
-            Trackman has no CSV export, so a small script run in the browser console on the Trackman portal fetches your
-            sessions and downloads them as CSV. It uses the login you already have there and only talks to Trackman's own
-            API. Takes about two minutes.
+            Trackman has no export button, so you add a bookmark that does it for you. You set it up once. After that,
+            importing new sessions is one click on the Trackman portal. Use a computer (Chrome, Edge, Safari or
+            Firefox).
           </p>
         </header>
 
+        <h3 className="guide-sub">Once: add the bookmark</h3>
         <ol className="steps">
           <li>
-            <strong>Log in to the Trackman portal</strong> and open the Activities page:{' '}
+            <strong>Show the bookmarks bar</strong> if it's hidden: <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>B</kbd> (Windows:{' '}
+            <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>B</kbd>). In Safari: <em>View → Show Favorites Bar</em>.
+          </li>
+          <li>
+            <strong>Drag this button to the bookmarks bar:</strong>
+            <div className="guide-actions">
+              <a
+                ref={link}
+                className="bookmarklet"
+                draggable
+                onClick={(e) => {
+                  e.preventDefault()
+                  setHint(true)
+                }}
+              >
+                ⛳ Trackman export
+              </a>
+            </div>
+            {hint && <p className="hint">Drag the button to your bookmarks bar instead of clicking it.</p>}
+          </li>
+        </ol>
+
+        <h3 className="guide-sub">Every time: import new sessions</h3>
+        <ol className="steps">
+          <li>
+            <strong>Open the Trackman portal</strong> and log in:{' '}
             <a href={PORTAL_URL} target="_blank" rel="noreferrer">
               portal.trackmangolf.com
             </a>
             .
           </li>
           <li>
-            <strong>Open the developer console.</strong>
-            <ul>
-              <li>
-                Chrome / Edge: <kbd>⌘</kbd> <kbd>⌥</kbd> <kbd>J</kbd> (Windows: <kbd>Ctrl</kbd> <kbd>Shift</kbd>{' '}
-                <kbd>J</kbd>)
-              </li>
-              <li>
-                Safari: enable <em>Settings → Advanced → Show features for web developers</em> once, then{' '}
-                <kbd>⌘</kbd> <kbd>⌥</kbd> <kbd>C</kbd>
-              </li>
-            </ul>
-          </li>
-          <li>
-            <strong>Copy the script</strong> and paste it into the console, then press <kbd>Enter</kbd>.
-            <div className="guide-actions">
-              <button className="primary" onClick={copy}>
-                {copied ? 'Copied ✓' : 'Copy script'}
-              </button>
-              <button className="ghost" onClick={() => setShowScript((s) => !s)}>
-                {showScript ? 'Hide script' : 'Show script'}
-              </button>
-            </div>
-            {showScript && <pre className="code">{script}</pre>}
-            <p className="muted">
-              Chrome blocks pasting the first time: type <code>allow pasting</code>, press <kbd>Enter</kbd>, then paste
-              again.
-            </p>
-          </li>
-          <li>
-            <strong>If the console asks for help finding the login</strong>, click one of the <em>filters at the top</em>{' '}
-            of the Activities page (e.g. "All"). Don't click the menu on the left, as that reloads the page and stops the
-            script. If it still fails, it asks you to paste the <code>Authorization</code> header from a{' '}
-            <code>graphql</code> request (DevTools → Network → click the request → Headers).
-          </li>
-          <li>
-            <strong>Pick sessions in the panel</strong> that opens at the top right. Click <em>Velg alle synlige</em> to
-            select everything (or filter by type first).
+            <strong>Click the "Trackman export" bookmark.</strong> A panel opens at the top right with your sessions.
+            New ones are already selected.
           </li>
           <li>
             <strong>
-              Click <em>Slag (CSV)</em>
-            </strong>
-            . This downloads <code>trackman-slag-&lt;date&gt;.csv</code>, the file this app reads. The other buttons
-            (sessions, hole by hole, raw JSON) aren't used here.
-          </li>
-          <li>
-            <strong>Upload the file here.</strong> Shots you already have are skipped, so it's fine to export everything
-            every time.
-            <div className="guide-actions">
-              <button className="primary" onClick={onUpload}>
-                Upload CSV
-              </button>
-            </div>
+              Press <em>Send to Trackman Insights</em>.
+            </strong>{' '}
+            This app opens in a new tab and imports the shots. Sessions you already have are just updated, so sending
+            too many does no harm.
           </li>
         </ol>
       </section>
 
       <section className="card">
         <header className="card-head">
-          <h2>Good to know</h2>
+          <h2>If something goes wrong</h2>
         </header>
         <ul className="notes">
           <li>
-            Keep the script's default settings (<code>CSV_SEPARATOR = ','</code>, <code>DECIMAL_COMMA = false</code>).
-            The semicolon / decimal-comma options are for opening the file in Norwegian Excel and won't import here.
+            <strong>The panel asks you to click a filter:</strong> click one of the filters at the top of the Activities
+            page (for example "All"). Don't use the menu on the left, as that reloads the page and closes the panel.
           </li>
           <li>
-            "Innloggingen er utløpt" means your portal login timed out: reload the portal and run the script again.
+            <strong>"Your browser blocked the new tab":</strong> allow pop-ups for portal.trackmangolf.com and press Send
+            again.
           </li>
           <li>
-            The script uses Trackman's unofficial API, which can change without notice. Fields that disappear are skipped
-            automatically and logged in the console.
+            <strong>"Login expired":</strong> reload the Trackman portal and click the bookmark again.
           </li>
-          <li>The panel's labels are in Norwegian: Slag = shots, Økter = sessions, Lukk = close.</li>
+          <li>
+            <strong>Nothing arrives here:</strong> press <em>Download CSV instead</em> in the panel and upload the file:
+            <div className="guide-actions">
+              <button className="ghost" onClick={onUpload}>
+                Upload CSV
+              </button>
+            </div>
+          </li>
+          <li>
+            The bookmark uses Trackman's unofficial API, which can change without notice. It only talks to Trackman and
+            to this app, and your Trackman login never leaves the Trackman tab.{' '}
+            <button className="link" onClick={() => setShowScript((s) => !s)}>
+              {showScript ? 'Hide the code' : 'Show the code'}
+            </button>
+            {showScript && <pre className="code">{source}</pre>}
+          </li>
         </ul>
       </section>
     </main>
