@@ -1,6 +1,13 @@
 # Trackman Shot Visualizer — Spec (v1)
 
-Local, browser-only web app. Upload a Trackman CSV export, explore every shot. No backend; data never leaves the machine.
+Web app for a small circle of friends. Upload a Trackman CSV export, explore every shot. Each user's shots are stored on a server under their username, so they follow the user across devices and browsers.
+
+## Users
+
+- **Username only, no password.** On first visit the app asks for a username. Usernames are case-insensitive (stored lowercase), 1–32 characters of `a-z0-9_-`.
+- Entering an unknown username asks "No user \"x\" yet. Create it?" before creating it, so a typo never looks like lost data.
+- The header shows "Logged in as x · Switch user". The browser remembers the last username (localStorage), so returning visits skip the login.
+- **Accepted risk:** anyone who knows or guesses a username can read and change that user's shots. Mitigations: the server has no way to list users, and the database is backed up nightly.
 
 ## Input
 
@@ -23,9 +30,13 @@ Facts from the sample file (979 rows, 14 activities; 544 unique non-putt shots a
 - **Course rounds are exported twice**: a `SIMULATOR` session (with shot times) and a `COURSE_PLAY` activity with the same shots (plus hole/lie/result). On import each course shot is matched to its simulator twin (club + ball speed + carry + spin + launch); the twin takes the course copy's `shot_result` (the only place putts are flagged) and the course copy is dropped. Unmatched course shots are kept only if measured (have ball speed); the rest are untracked shots with only a course-computed total and are dropped. The merged session is labelled "Round". Hole, lie and place are not used.
 - The export has a single `carry` per shot (identical in both copies), so there is no separate course-adjusted carry.
 - Shot identity = `activity_id + shot_index`.
-- Persisted in **IndexedDB** (`idb`). Uploading a new CSV **merges**: new shots added, existing IDs skipped. Report "X new shots, Y sessions added, Z duplicates skipped".
-- UI to delete a single session and to clear all data.
-- Settings (filters, active tab) persisted too.
+- Stored in **Supabase** (Postgres), per username: `users(username, filters, created_at)` and `shots(username, id, activity_id, activity_time, kind, shot_index, club, shot_time, shot_result, v jsonb)`, keyed by `(username, id)`. Schema and functions: `supabase/schema.sql`.
+- The tables are closed to the public API key. The app only calls security-definer functions: `user_exists`, `create_user`, `get_user_data` (shots + filters), `replace_shots`, `delete_session`, `clear_shots`, `save_filters`. Every write requires an existing user.
+- **Server only**, no local cache: the app loads a user's shots on start (with a loading and a retry-on-error state) and needs the network to work.
+- Uploading a new CSV **merges** in the browser: it loads the user's shots, adds new ones, replaces stored shots with the same id, de-duplicates course-round copies over the whole set, and writes the result back in one transaction (`replace_shots`). Report "Imported X new shots in Y new sessions and updated Z already stored shots."
+- UI to delete a single session and to clear all of the user's shots (affects every device).
+- Filters are saved to the user (debounced), so they follow the user. The active tab is per browser (localStorage).
+- Shots stored in a browser's IndexedDB by earlier versions are not migrated; re-import the CSVs.
 
 ## Filtering
 
@@ -69,8 +80,14 @@ Every chart tooltip shows: club, session date, carry, club speed, plus the plott
 
 ## Stack
 
-Vite + React + TypeScript, Papa Parse (CSV), custom SVG charts with `d3-scale`/`d3-array`, `idb` (IndexedDB). Units: metric only.
+Vite + React + TypeScript, Papa Parse (CSV), custom SVG charts with `d3-scale`/`d3-array`, `@supabase/supabase-js` (RPC calls only). Units: metric only.
+
+## Hosting and operations
+
+- Frontend: static build of `app/` on Vercel/Netlify/Cloudflare Pages, deployed on push to `main`. Build env: `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` (see `app/.env.example`).
+- Backend: Supabase free tier.
+- `.github/workflows/supabase.yml` runs daily: one API call so the free project never pauses for inactivity, and a `pg_dump` of the data, encrypted with a passphrase (the repo is public) and kept as a workflow artifact for 90 days.
 
 ## Out of scope (v1)
 
-Backend/accounts, imperial units, left-handed mode, manual per-shot exclusion, sharing/export.
+Passwords or real authentication, offline use, migrating old IndexedDB data, pushing shots straight from the Trackman export script, custom domain, CI, tests, error tracking, imperial units, left-handed mode, manual per-shot exclusion, sharing/export.

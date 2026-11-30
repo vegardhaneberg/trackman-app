@@ -1,0 +1,58 @@
+name: Supabase keep-alive and backup
+
+# Daily: one API call so the free Supabase project never pauses for inactivity, then an
+# encrypted dump of the app's data, kept as a workflow artifact for 90 days.
+#
+# Repository secrets (Settings → Secrets and variables → Actions):
+#   SUPABASE_URL        https://<ref>.supabase.co
+#   SUPABASE_ANON_KEY   the same public key the app uses
+#   SUPABASE_DB_URL     Connect → Session pooler connection string (IPv4; runners have no IPv6)
+#   BACKUP_PASSPHRASE   any long random string. Keep a copy elsewhere, or the backups can't be read.
+#
+# This repo is public and artifacts can be downloaded by any GitHub user, hence the encryption.
+# The dump is data only. Restore into an empty project: run supabase/schema.sql, then
+#   gpg -d backup.sql.gz.gpg | gunzip | psql "$SUPABASE_DB_URL"
+#
+# GitHub disables scheduled workflows after 60 days without commits to a public repo (it emails
+# first). Re-enable it under Actions, or the Supabase project will pause again.
+
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  keep-alive-and-backup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping the database through the API
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          curl --fail-with-body -sS -X POST "$SUPABASE_URL/rest/v1/rpc/user_exists" \
+            -H "apikey: $SUPABASE_ANON_KEY" -H "Content-Type: application/json" \
+            -d '{"p_username":"keep-alive"}'
+
+      - name: Dump and encrypt
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: |
+          set -o pipefail
+          docker run --rm -e SUPABASE_DB_URL postgres:17 \
+            sh -c 'pg_dump "$SUPABASE_DB_URL" --data-only --schema=public --no-owner --no-privileges' \
+            | gzip \
+            | gpg --batch --yes --symmetric --cipher-algo AES256 \
+                  --passphrase-fd 3 3<<<"$BACKUP_PASSPHRASE" -o backup.sql.gz.gpg
+          test -s backup.sql.gz.gpg
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: backup-${{ github.run_id }}
+          path: backup.sql.gz.gpg
+          retention-days: 90
+          if-no-files-found: error

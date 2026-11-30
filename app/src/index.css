@@ -1353,3 +1353,63 @@ pre.code {
   color: var(--highlight);
   background: color-mix(in srgb, var(--highlight) 14%, transparent);
 }
+
+/* ---------- Login ---------- */
+
+.login {
+  max-width: 360px;
+  margin: 12vh auto 0;
+  padding: 0 16px;
+}
+
+.login h1 {
+  margin-bottom: 16px;
+}
+
+.login-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  margin-bottom: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.login-card input {
+  font: inherit;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--page);
+  color: var(--ink);
+}
+
+.login-card p {
+  margin: 0;
+}
+
+.login-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.small {
+  font-size: 0.85em;
+}
+
+button.link {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

@@ -1,6 +1,17 @@
-import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import { FilterBar } from './FilterBar'
-import { clearShots, deleteSession, loadSetting, loadShots, mergeShots, saveSetting } from './lib/db'
+import {
+  clearShots,
+  deleteSession,
+  loadLastUsername,
+  loadTab,
+  loadUserData,
+  mergeShots,
+  saveFilters,
+  saveLastUsername,
+  saveTab,
+} from './lib/db'
+import { Login } from './Login'
 import { parseTrackmanCsv } from './lib/parse'
 import { applyFilters, sessionsOf } from './lib/stats'
 import { DEFAULT_FILTERS, type Filters, type Shot, type Tab } from './lib/types'
@@ -29,9 +40,30 @@ const TABS: [Tab, string][] = [
 ]
 
 export default function App() {
+  const [username, setUsername] = useState<string | null>(loadLastUsername)
+
+  const switchUser = useCallback((name: string | null) => {
+    saveLastUsername(name)
+    setUsername(name)
+  }, [])
+  const logOut = useCallback(() => switchUser(null), [switchUser])
+
+  if (!username) return <Login onLogin={switchUser} />
+  // Keyed so switching user starts from a clean state.
+  return <UserApp key={username} username={username} onSwitchUser={logOut} />
+}
+
+const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e))
+
+function UserApp({ username, onSwitchUser }: { username: string; onSwitchUser: () => void }) {
   const [shots, setShots] = useState<Shot[] | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [filters, setFilters] = useState<Filters>(DEFAULT_FILTERS)
-  const [tab, setTab] = useState<Tab>('overview')
+  const [tab, setTab] = useState<Tab>(() => {
+    const t = loadTab()
+    return TABS.some(([id]) => id === t) ? (t as Tab) : 'overview'
+  })
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [message, setMessage] = useState<{ text: string; error?: boolean } | null>(null)
   const [dragging, setDragging] = useState(false)
   const fileInput = useRef<HTMLInputElement>(null)
@@ -43,22 +75,43 @@ export default function App() {
     return () => window.removeEventListener('hashchange', onHash)
   }, [])
 
+  const [loadAttempt, setLoadAttempt] = useState(0)
+
   useEffect(() => {
-    Promise.all([loadShots(), loadSetting('filters'), loadSetting('tab')]).then(([s, f, t]) => {
-      setShots(s)
-      if (f) setFilters({ ...DEFAULT_FILTERS, ...f })
-      if (t) setTab(t)
-    })
-  }, [])
+    let live = true
+    loadUserData(username)
+      .then((data) => {
+        if (!live) return
+        // The user was removed on the server: back to the login.
+        if (!data) return onSwitchUser()
+        setShots(data.shots)
+        if (data.filters) setFilters({ ...DEFAULT_FILTERS, ...data.filters })
+      })
+      .catch((e) => live && setLoadError(errorText(e)))
+    return () => {
+      live = false
+    }
+  }, [username, onSwitchUser, loadAttempt])
+
+  function retryLoad() {
+    setLoadError(null)
+    setLoadAttempt((n) => n + 1)
+  }
+
+  useEffect(() => () => clearTimeout(saveTimer.current), [])
 
   function updateFilters(f: Filters) {
     setFilters(f)
-    saveSetting('filters', f)
+    // Debounced: dragging the month slider fires many changes.
+    clearTimeout(saveTimer.current)
+    saveTimer.current = setTimeout(() => {
+      saveFilters(username, f).catch((e) => setMessage({ text: errorText(e), error: true }))
+    }, 500)
   }
 
   function updateTab(t: Tab) {
     setTab(t)
-    saveSetting('tab', t)
+    saveTab(t)
   }
 
   async function importFiles(files: FileList | null) {
@@ -68,28 +121,35 @@ export default function App() {
       let parsed: Shot[] = []
       for (const file of files) parsed = parsed.concat(parseTrackmanCsv(await file.text()))
       const before = new Set((shots ?? []).map((s) => s.activityId))
-      const { added, updated } = await mergeShots(parsed)
-      const all = await loadShots()
+      const { all, added, updated } = await mergeShots(username, parsed)
       const newSessions = sessionsOf(all).filter((s) => !before.has(s.id)).length
       setShots(all)
       setMessage({
         text: `Imported ${added} new shots in ${newSessions} new sessions and updated ${updated} already stored shots.`,
       })
     } catch (e) {
-      setMessage({ text: e instanceof Error ? e.message : String(e), error: true })
+      setMessage({ text: errorText(e), error: true })
     }
   }
 
   async function removeSession(id: string) {
-    await deleteSession(id)
-    setShots(await loadShots())
+    try {
+      await deleteSession(username, id)
+      setShots((s) => s && s.filter((shot) => shot.activityId !== id))
+    } catch (e) {
+      setMessage({ text: errorText(e), error: true })
+    }
   }
 
   async function clearAll() {
-    if (!confirm('Delete all stored shots from this browser?')) return
-    await clearShots()
-    setShots([])
-    updateFilters(DEFAULT_FILTERS)
+    if (!confirm(`Delete all of ${username}'s shots? This affects every device.`)) return
+    try {
+      await clearShots(username)
+      setShots([])
+      updateFilters(DEFAULT_FILTERS)
+    } catch (e) {
+      setMessage({ text: errorText(e), error: true })
+    }
   }
 
   function onDrop(e: DragEvent) {
@@ -100,7 +160,22 @@ export default function App() {
 
   const filtered = useMemo(() => (shots ? applyFilters(shots, filters) : []), [shots, filters])
 
-  if (shots === null) return null
+  if (shots === null)
+    return (
+      <div className="app">
+        {loadError ? (
+          <div className="notice error" role="alert">
+            <span>{loadError}</span>
+            <button className="ghost" onClick={retryLoad}>Retry</button>
+            <button className="ghost" onClick={onSwitchUser}>
+              Switch user
+            </button>
+          </div>
+        ) : (
+          <p className="empty muted">Loading {username}'s shots…</p>
+        )}
+      </div>
+    )
 
   const uploadInput = (
     <input
@@ -132,7 +207,12 @@ export default function App() {
       <header className="top">
         <div className="brand">
           <h1>Shot visualizer</h1>
-          <span className="muted">Trackman CSV · stored only in this browser</span>
+          <span className="muted">
+            Logged in as <strong>{username}</strong> ·{' '}
+            <button className="link" onClick={onSwitchUser}>
+              Switch user
+            </button>
+          </span>
         </div>
         <div className="top-actions">
           {showGuide ? (

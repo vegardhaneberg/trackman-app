@@ -101,7 +101,7 @@ export function FilterBar({ shots, filters, onChange, onDeleteSession }: Props) 
                 title="Delete this session from storage"
                 aria-label={`Delete session ${fmtDate(s.time)}`}
                 onClick={() => {
-                  if (confirm(`Delete the ${kindLabel(s.kind)} session from ${fmtDate(s.time)} from this browser?`)) {
+                  if (confirm(`Delete the ${kindLabel(s.kind)} session from ${fmtDate(s.time)}? This affects every device.`)) {
                     onDeleteSession(s.id)
                   }
                 }}

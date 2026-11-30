@@ -1,65 +1,58 @@
-import { openDB, type DBSchema } from 'idb'
-import { MPS_TO_MPH } from './metrics'
+import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { dropCourseCopies } from './parse'
 import type { Filters, Shot, Tab } from './types'
 
-interface Settings {
-  filters: Filters
-  tab: Tab
+let client: SupabaseClient | undefined
+
+function supabase(): SupabaseClient {
+  if (client) return client
+  const url = import.meta.env.VITE_SUPABASE_URL as string | undefined
+  const key = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined
+  if (!url || !key) throw new Error('Missing VITE_SUPABASE_URL or VITE_SUPABASE_ANON_KEY (see app/.env.example).')
+  client = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } })
+  return client
 }
 
-interface TrackmanDB extends DBSchema {
-  shots: { key: string; value: Shot; indexes: { activityId: string } }
-  settings: { key: string; value: Settings[keyof Settings] }
+async function rpc<T = void>(fn: string, args: Record<string, unknown>): Promise<T> {
+  const { data, error } = await supabase().rpc(fn, args)
+  if (error) throw new Error(`Could not reach the server (${fn}): ${error.message}`)
+  return data as T
 }
 
-const dbPromise = openDB<TrackmanDB>('trackman-visualizer', 2, {
-  async upgrade(db, oldVersion, _newVersion, tx) {
-    if (oldVersion < 1) {
-      const shots = db.createObjectStore('shots', { keyPath: 'id' })
-      shots.createIndex('activityId', 'activityId')
-      db.createObjectStore('settings')
-    }
-    // v2: speeds are stored in mph instead of m/s.
-    if (oldVersion === 1) {
-      let cursor = await tx.objectStore('shots').openCursor()
-      while (cursor) {
-        const { v } = cursor.value
-        if (v.clubSpeed !== undefined) v.clubSpeed *= MPS_TO_MPH
-        if (v.ballSpeed !== undefined) v.ballSpeed *= MPS_TO_MPH
-        await cursor.update(cursor.value)
-        cursor = await cursor.continue()
-      }
-    }
-  },
-})
+// ---------- Users ----------
 
-/** Loads all shots, removing course-round duplicates left over from earlier imports. */
-export async function loadShots(): Promise<Shot[]> {
-  const db = await dbPromise
-  const stored = await db.getAll('shots')
-  const kept = dropCourseCopies(stored)
-  if (kept.length !== stored.length) {
-    const keep = new Set(kept.map((s) => s.id))
-    const tx = db.transaction('shots', 'readwrite')
-    await Promise.all([
-      ...stored.filter((s) => !keep.has(s.id)).map((s) => tx.store.delete(s.id)),
-      // Twins now carry the course copy's shot result (putt flag).
-      ...kept.filter((s) => s.kind === 'SIMULATOR').map((s) => tx.store.put(s)),
-      tx.done,
-    ])
-  }
-  return kept
+export const USERNAME_PATTERN = /^[a-z0-9_-]{1,32}$/
+
+/** Usernames are case-insensitive: stored and compared lowercase. */
+export const normalizeUsername = (name: string) => name.trim().toLowerCase()
+
+export const userExists = (username: string) => rpc<boolean>('user_exists', { p_username: username })
+
+export const createUser = (username: string) => rpc('create_user', { p_username: username })
+
+/** Shots and saved filters for a user, or null if the user doesn't exist. */
+export async function loadUserData(username: string): Promise<{ shots: Shot[]; filters: Filters | null } | null> {
+  return rpc('get_user_data', { p_username: username })
+}
+
+// ---------- Shots ----------
+
+async function loadShots(username: string): Promise<Shot[]> {
+  const data = await loadUserData(username)
+  if (!data) throw new Error(`Unknown user "${username}".`)
+  return data.shots
 }
 
 /**
  * Adds new shots and replaces stored shots with the same id (so re-importing picks up fields a
- * newer export added), then de-duplicates course-round copies across the whole store (a round's
- * two copies may arrive in different uploads). Returns how many incoming shots were added or updated.
+ * newer export added), then de-duplicates course-round copies across all of the user's shots (a
+ * round's two copies may arrive in different uploads) and writes the result back in one go.
  */
-export async function mergeShots(shots: Shot[]): Promise<{ added: number; updated: number }> {
-  const db = await dbPromise
-  const stored = await db.getAll('shots')
+export async function mergeShots(
+  username: string,
+  shots: Shot[],
+): Promise<{ all: Shot[]; added: number; updated: number }> {
+  const stored = await loadShots(username)
   const known = new Set(stored.map((s) => s.id))
   const byId = new Map(stored.map((s) => [s.id, s]))
   for (const s of shots) {
@@ -69,29 +62,41 @@ export async function mergeShots(shots: Shot[]): Promise<{ added: number; update
     byId.set(s.id, s)
   }
   const kept = dropCourseCopies([...byId.values()])
-  const tx = db.transaction('shots', 'readwrite')
-  await Promise.all([tx.store.clear(), ...kept.map((s) => tx.store.put(s)), tx.done])
+  await rpc('replace_shots', { p_username: username, p_shots: kept })
   const incoming = new Set(shots.map((s) => s.id))
   const keptIncoming = kept.filter((s) => incoming.has(s.id))
   const added = keptIncoming.filter((s) => !known.has(s.id)).length
-  return { added, updated: keptIncoming.length - added }
+  return { all: kept, added, updated: keptIncoming.length - added }
 }
 
-export async function deleteSession(activityId: string): Promise<void> {
-  const db = await dbPromise
-  const tx = db.transaction('shots', 'readwrite')
-  const keys = await tx.store.index('activityId').getAllKeys(activityId)
-  await Promise.all([...keys.map((k) => tx.store.delete(k)), tx.done])
+export const deleteSession = (username: string, activityId: string) =>
+  rpc('delete_session', { p_username: username, p_activity_id: activityId })
+
+export const clearShots = (username: string) => rpc('clear_shots', { p_username: username })
+
+export const saveFilters = (username: string, filters: Filters) =>
+  rpc('save_filters', { p_username: username, p_filters: filters })
+
+// ---------- Per-browser preferences (localStorage) ----------
+
+function readLocal(key: string): string | null {
+  try {
+    return localStorage.getItem(key)
+  } catch {
+    return null
+  }
 }
 
-export async function clearShots(): Promise<void> {
-  await (await dbPromise).clear('shots')
+function writeLocal(key: string, value: string | null) {
+  try {
+    if (value === null) localStorage.removeItem(key)
+    else localStorage.setItem(key, value)
+  } catch {
+    // Storage blocked (private mode etc.): the preference just isn't remembered.
+  }
 }
 
-export async function loadSetting<K extends keyof Settings>(key: K): Promise<Settings[K] | undefined> {
-  return (await (await dbPromise).get('settings', key)) as Settings[K] | undefined
-}
-
-export async function saveSetting<K extends keyof Settings>(key: K, value: Settings[K]): Promise<void> {
-  await (await dbPromise).put('settings', value, key)
-}
+export const loadLastUsername = () => readLocal('shot-visualizer:user')
+export const saveLastUsername = (username: string | null) => writeLocal('shot-visualizer:user', username)
+export const loadTab = () => readLocal('shot-visualizer:tab') as Tab | null
+export const saveTab = (tab: Tab) => writeLocal('shot-visualizer:tab', tab)
