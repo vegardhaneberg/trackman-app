@@ -3,15 +3,19 @@ import { FilterBar } from './FilterBar'
 import {
   clearShots,
   deleteSession,
+  deviceLink,
+  loadInviteCode,
   loadLastUsername,
   loadTab,
   loadUserData,
   mergeShots,
+  onInviteRejected,
   saveFilters,
   saveLastUsername,
   saveTab,
+  takeInviteFromUrl,
 } from './lib/db'
-import { Login } from './Login'
+import { InviteRequired, Login } from './Login'
 import { parseTrackmanCsv } from './lib/parse'
 import { applyFilters, sessionsOf } from './lib/stats'
 import { DEFAULT_FILTERS, type Filters, type Shot, type Tab } from './lib/types'
@@ -39,8 +43,28 @@ const TABS: [Tab, string][] = [
   ['shots', 'Shots'],
 ]
 
+// Before the first render, so the stored code and username are in place for the initial state.
+takeInviteFromUrl()
+
 export default function App() {
+  const [hasCode, setHasCode] = useState(() => loadInviteCode() !== null)
   const [username, setUsername] = useState<string | null>(loadLastUsername)
+
+  useEffect(() => {
+    // An invite link opened in a tab that already runs the app only changes the hash.
+    const onHash = () => {
+      if (!location.hash.startsWith('#invite=')) return
+      takeInviteFromUrl()
+      setHasCode(loadInviteCode() !== null)
+      setUsername(loadLastUsername())
+    }
+    window.addEventListener('hashchange', onHash)
+    const unsubscribe = onInviteRejected(() => setHasCode(false))
+    return () => {
+      window.removeEventListener('hashchange', onHash)
+      unsubscribe()
+    }
+  }, [])
 
   const switchUser = useCallback((name: string | null) => {
     saveLastUsername(name)
@@ -48,6 +72,7 @@ export default function App() {
   }, [])
   const logOut = useCallback(() => switchUser(null), [switchUser])
 
+  if (!hasCode) return <InviteRequired />
   if (!username) return <Login onLogin={switchUser} />
   // Keyed so switching user starts from a clean state.
   return <UserApp key={username} username={username} onSwitchUser={logOut} />
@@ -141,6 +166,17 @@ function UserApp({ username, onSwitchUser }: { username: string; onSwitchUser: (
     }
   }
 
+  async function copyDeviceLink() {
+    const link = deviceLink(username)
+    try {
+      await navigator.clipboard.writeText(link)
+      setMessage({ text: 'Link copied. Open it on your other device to log in as ' + username + '. Keep it private.' })
+    } catch {
+      // Clipboard blocked: let the user copy it by hand.
+      prompt('Copy this link and open it on your other device:', link)
+    }
+  }
+
   async function clearAll() {
     if (!confirm(`Delete all of ${username}'s shots? This affects every device.`)) return
     try {
@@ -211,6 +247,10 @@ function UserApp({ username, onSwitchUser }: { username: string; onSwitchUser: (
             Logged in as <strong>{username}</strong> ·{' '}
             <button className="link" onClick={onSwitchUser}>
               Switch user
+            </button>{' '}
+            ·{' '}
+            <button className="link" onClick={copyDeviceLink}>
+              Link for your other devices
             </button>
           </span>
         </div>

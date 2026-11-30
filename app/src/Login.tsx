@@ -75,7 +75,7 @@ export function Login({ onLogin }: { onLogin: (username: string) => void }) {
             Continue
           </button>
           <p className="muted small">
-            No password: anyone who knows a username can see and change its shots.
+            No password: anyone with the invite link who knows a username can see and change its shots.
           </p>
         </form>
       )}
@@ -84,6 +84,21 @@ export function Login({ onLogin }: { onLogin: (username: string) => void }) {
           {error}
         </p>
       )}
+    </div>
+  )
+}
+
+/** Shown when this browser has no invite code: the app can't talk to the server without one. */
+export function InviteRequired() {
+  return (
+    <div className="login">
+      <h1>Shot visualizer</h1>
+      <div className="login-card">
+        <p>This app is invite-only. Open the invite link you received to start using it.</p>
+        <p className="muted small">
+          Using it on another device already? Open the app there and choose “Link for your other devices”.
+        </p>
+      </div>
     </div>
   )
 }

@@ -13,9 +13,51 @@ function supabase(): SupabaseClient {
   return client
 }
 
+// ---------- Invite code ----------
+
+const INVITE_KEY = 'shot-visualizer:invite'
+
+export const loadInviteCode = () => readLocal(INVITE_KEY)
+
+const inviteListeners = new Set<() => void>()
+
+/** Called when the server rejects the stored invite code (it was changed). */
+export function onInviteRejected(listener: () => void): () => void {
+  inviteListeners.add(listener)
+  return () => inviteListeners.delete(listener)
+}
+
+/**
+ * Reads an invite link (`#invite=<code>&user=<name>`): remembers the code, and the username if
+ * there is one, then removes the fragment so the code doesn't linger in the address bar.
+ */
+export function takeInviteFromUrl() {
+  if (!location.hash.startsWith('#invite=')) return
+  const params = new URLSearchParams(location.hash.slice(1))
+  const code = params.get('invite')
+  if (code) writeLocal(INVITE_KEY, code)
+  const user = normalizeUsername(params.get('user') ?? '')
+  if (USERNAME_PATTERN.test(user)) saveLastUsername(user)
+  history.replaceState(null, '', location.pathname + location.search)
+}
+
+/** A link that opens the app logged in as this user, for the user's other devices. */
+export function deviceLink(username: string): string {
+  const params = new URLSearchParams({ invite: loadInviteCode() ?? '', user: username })
+  return `${location.origin}${location.pathname}#${params}`
+}
+
 async function rpc<T = void>(fn: string, args: Record<string, unknown>): Promise<T> {
-  const { data, error } = await supabase().rpc(fn, args)
-  if (error) throw new Error(`Could not reach the server (${fn}): ${error.message}`)
+  const { data, error } = await supabase().rpc(fn, { p_code: loadInviteCode(), ...args })
+  if (error?.code === 'SV401') {
+    writeLocal(INVITE_KEY, null)
+    inviteListeners.forEach((l) => l())
+  }
+  if (error) {
+    // Our own errors (SV…, unknown user) are written for the user; anything else is a server problem.
+    const own = error.code?.startsWith('SV') || error.code === 'P0002'
+    throw new Error(own ? error.message : `Could not reach the server (${fn}): ${error.message}`)
+  }
   return data as T
 }
 

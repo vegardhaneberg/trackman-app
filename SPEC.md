@@ -4,10 +4,13 @@ Web app for a small circle of friends. Upload a Trackman CSV export, explore eve
 
 ## Users
 
+- **Invite-only.** The owner sends friends an invite link, `https://<app>/#invite=<code>`. The app saves the code in localStorage, removes it from the address bar and sends it with every server call, so nobody types it. The code is kept in the database (`app_settings`), never in this public repo.
+- Without a stored code the app shows only "This app is invite-only. Open the invite link you received." If the server rejects the stored code (the owner changed it), the app forgets it and shows that screen again.
+- The header has **"Link for your other devices"**: it copies `#invite=<code>&user=<username>`, which opens the app on another device already logged in as that user.
 - **Username only, no password.** On first visit the app asks for a username. Usernames are case-insensitive (stored lowercase), 1–32 characters of `a-z0-9_-`.
 - Entering an unknown username asks "No user \"x\" yet. Create it?" before creating it, so a typo never looks like lost data.
-- The header shows "Logged in as x · Switch user". The browser remembers the last username (localStorage), so returning visits skip the login.
-- **Accepted risk:** anyone who knows or guesses a username can read and change that user's shots. Mitigations: the server has no way to list users, and the database is backed up nightly.
+- The header shows "Logged in as x · Switch user · Link for your other devices". The browser remembers the last username (localStorage), so returning visits skip the login.
+- **Accepted risk:** anyone with the invite link who knows or guesses a username can read and change that user's shots. Mitigations: the server has no way to list users, and the database is backed up nightly.
 
 ## Input
 
@@ -31,7 +34,8 @@ Facts from the sample file (979 rows, 14 activities; 544 unique non-putt shots a
 - The export has a single `carry` per shot (identical in both copies), so there is no separate course-adjusted carry.
 - Shot identity = `activity_id + shot_index`.
 - Stored in **Supabase** (Postgres), per username: `users(username, filters, created_at)` and `shots(username, id, activity_id, activity_time, kind, shot_index, club, shot_time, shot_result, v jsonb)`, keyed by `(username, id)`. Schema and functions: `supabase/schema.sql`.
-- The tables are closed to the public API key. The app only calls security-definer functions: `user_exists`, `create_user`, `get_user_data` (shots + filters), `replace_shots`, `delete_session`, `clear_shots`, `save_filters`. Every write requires an existing user.
+- The tables are closed to the public API key. The app only calls security-definer functions: `user_exists`, `create_user`, `get_user_data` (shots + filters), `replace_shots`, `delete_session`, `clear_shots`, `save_filters`. Each takes the invite code (`p_code`) and refuses a wrong one. Every write requires an existing user. `ping()` (for the keep-alive) is the only function callable without the code.
+- **Caps**, in `app_settings` and changeable with SQL, so a leaked link can't fill the free-tier database: 75 users, 15,000 shots per user, 400,000 shots in total; per shot, `v` ≤ 2 KB and text fields ≤ 100 characters; saved filters ≤ 16 KB. An import that would break a cap is rejected whole with a message, and nothing is written.
 - **Server only**, no local cache: the app loads a user's shots on start (with a loading and a retry-on-error state) and needs the network to work.
 - Uploading a new CSV **merges** in the browser: it loads the user's shots, adds new ones, replaces stored shots with the same id, de-duplicates course-round copies over the whole set, and writes the result back in one transaction (`replace_shots`). Report "Imported X new shots in Y new sessions and updated Z already stored shots."
 - UI to delete a single session and to clear all of the user's shots (affects every device).
