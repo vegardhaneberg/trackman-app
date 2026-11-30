@@ -2,16 +2,13 @@
  * Trackman Insights export (bookmarklet)
  * --------------------------------------
  * Click the bookmark on https://portal.trackmangolf.com while logged in. A panel lists your
- * activities; "Send to Trackman Insights" fetches the shots of the selected ones and hands them to
- * Trackman Insights in a new tab, which imports them.
+ * activities; "Download CSV" fetches the shots of the selected ones and saves them as a CSV file,
+ * which you upload in Trackman Insights.
  *
  * - Uses the login you already have in the portal. The token never leaves this browser tab.
- * - Talks only to Trackman's own API (the one the portal uses) and to Trackman Insights' database.
- *   The portal's Cross-Origin-Opener-Policy cuts the link to the tab it opens, so the shots go
- *   through the database: they are parked under a random token, the new tab picks them up with
- *   that token, and leaves the result there for this panel (see app/src/lib/bridge.ts).
- * - The Trackman Insights page turns this file into the bookmark and replaces __APP_ORIGIN__,
- *   __SUPABASE_URL__, __SUPABASE_KEY__ (the public key) and __INVITE_CODE__.
+ * - Talks only to Trackman's own API (the one the portal uses).
+ * - Remembers which sessions it has downloaded (in the portal's localStorage), so "Select new"
+ *   picks the rest next time.
  *
  * Units from the API: speeds in m/s, distances in meters, spin in rpm, angles in degrees.
  * Unofficial: uses Trackman's private API, which can change without notice.
@@ -19,12 +16,7 @@
 (async () => {
   'use strict';
 
-  const APP_ORIGIN = '__APP_ORIGIN__';
-  const SUPABASE_URL = '__SUPABASE_URL__';
-  const SUPABASE_KEY = '__SUPABASE_KEY__';
-  const INVITE_CODE = '__INVITE_CODE__';
-  const APP_WINDOW = 'trackman-insights-import'; // reuse one tab across runs
-  const KNOWN_KEY = 'trackman-insights:known';   // sessions the app had at the last sync (portal localStorage)
+  const DOWNLOADED_KEY = 'trackman-insights:downloaded'; // ids of downloaded sessions (portal localStorage)
   const PAGE_SIZE = 50;                          // activities per API page
   const PARALLEL = 3;                            // sessions fetched at the same time
   const DEFAULT_ENDPOINT = 'https://api.trackmangolf.com/graphql';
@@ -78,8 +70,7 @@
       <tbody></tbody></table></div>
     <div class="status" data-status role="status">Connecting to Trackman…</div>
     <footer data-picker hidden>
-      <button class="primary" data-send>Send to Trackman Insights</button>
-      <button data-download>Download CSV instead</button>
+      <button class="primary" data-download>Download CSV</button>
     </footer>`;
   document.body.appendChild(panel);
   const $ = (sel) => panel.querySelector(sel);
@@ -396,24 +387,16 @@
       setTimeout(() => URL.revokeObjectURL(a.href), 5000);
     }
 
-    // ---------- 6. Which sessions the app already has (remembered from the last sync) ----------
-    function loadKnown() {
-      try { return JSON.parse(localStorage.getItem(KNOWN_KEY)) || null; } catch { return null; }
+    // ---------- 6. Which sessions were downloaded before (on this computer) ----------
+    function loadDownloaded() {
+      try { return new Set(JSON.parse(localStorage.getItem(DOWNLOADED_KEY)) || []); } catch { return new Set(); }
     }
-    function saveKnown(username, sessions) {
-      try { localStorage.setItem(KNOWN_KEY, JSON.stringify({ username, sessions })); } catch {}
+    function saveDownloaded(ids) {
+      const all = loadDownloaded();
+      ids.forEach((id) => all.add(id));
+      try { localStorage.setItem(DOWNLOADED_KEY, JSON.stringify([...all])); } catch {}
     }
-    let known = loadKnown();
-    // A course round is stored in the app under its SIMULATOR twin's id (the COURSE_PLAY copy is
-    // merged into it), so a course round counts as imported if a stored simulator session started
-    // within a few hours of it.
-    function isImported(a) {
-      const sessions = known?.sessions || [];
-      if (sessions.some((s) => s.id === a.id)) return true;
-      if (a.kind !== 'COURSE_PLAY') return false;
-      const t = Date.parse(a.time);
-      return sessions.some((s) => s.kind === 'SIMULATOR' && Math.abs(Date.parse(s.time) - t) < 6 * 3600 * 1000);
-    }
+    let downloaded = loadDownloaded();
 
     // ---------- 7. Picker ----------
     const fmtDate = (t) => (t ? new Date(t).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '');
@@ -426,82 +409,36 @@
       <td data-mark></td></tr>`).join('');
     panel.querySelectorAll('[data-picker]').forEach((el) => { el.hidden = false; });
 
-    const byId = new Map(activities.map((a) => [a.id, a]));
     const boxes = () => [...panel.querySelectorAll('tbody input[type=checkbox]')];
     const visible = (cb) => cb.closest('tr').style.display !== 'none';
     const selected = () => boxes().filter((b) => b.checked).map((b) => b.value);
     const updateCount = () => { $('[data-count]').textContent = `${selected().length} selected`; };
-    function markImported({ check }) {
+    function markDownloaded({ check }) {
       for (const b of boxes()) {
-        const imported = isImported(byId.get(b.value));
+        const done = downloaded.has(b.value);
         const tr = b.closest('tr');
-        tr.classList.toggle('known', imported);
-        tr.querySelector('[data-mark]').textContent = imported ? 'Already imported' : '';
-        if (check) b.checked = !imported;
+        tr.classList.toggle('known', done);
+        tr.querySelector('[data-mark]').textContent = done ? 'Downloaded before' : '';
+        if (check) b.checked = !done;
       }
       updateCount();
     }
     function introText() {
-      if (!known) return 'First sync: everything is selected. Press "Send to Trackman Insights".';
+      if (!downloaded.size) return 'First export: everything is selected. Press "Download CSV".';
       const n = selected().length;
-      return `${n} new session${n === 1 ? '' : 's'} selected. Sessions already in Trackman Insights (as ` +
-        `${known.username}) are unchecked.`;
+      return `${n} new session${n === 1 ? '' : 's'} selected. Sessions you downloaded before are unchecked.`;
     }
-    markImported({ check: true });
+    markDownloaded({ check: true });
     status(introText());
 
     $('[data-kind]').onchange = (e) => {
       panel.querySelectorAll('tbody tr').forEach((tr) => { tr.style.display = !e.target.value || tr.dataset.kindrow === e.target.value ? '' : 'none'; });
     };
-    $('[data-new]').onclick = () => markImported({ check: true });
+    $('[data-new]').onclick = () => markDownloaded({ check: true });
     $('[data-all]').onclick = () => { boxes().forEach((b) => { if (visible(b)) b.checked = true; }); updateCount(); };
     $('[data-none]').onclick = () => { boxes().forEach((b) => { b.checked = false; }); updateCount(); };
     $('tbody').onchange = updateCount;
 
-    // ---------- 8. Handing the shots to Trackman Insights (through its database) ----------
-    async function rpc(fn, args) {
-      let res;
-      try {
-        res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${fn}`, {
-          method: 'POST',
-          headers: { apikey: SUPABASE_KEY, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ p_code: INVITE_CODE, ...args }),
-        });
-      } catch {
-        throw new Error('Couldn\'t reach Trackman Insights from this page. Use "Download CSV instead" and ' +
-          'upload the file in Trackman Insights.');
-      }
-      const body = await res.json().catch(() => null);
-      if (res.ok) return body;
-      if (body?.code === 'SV401') {
-        throw new Error('This bookmark is out of date (the invite link changed). Open Trackman Insights, ' +
-          'go to "How to export" and drag the new bookmark to the bookmarks bar.');
-      }
-      throw new Error(body?.code?.startsWith('SV') ? body.message
-        : `Trackman Insights' server failed (${body?.message || res.status}).`);
-    }
-    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-    // Polls until the Trackman Insights tab has imported the shots. Gives up after 10 minutes.
-    async function waitForResult(token) {
-      const started = Date.now();
-      let hinted = false;
-      let stopped = false; // a second click on the bookmark replaces this panel
-      cleanups.push(() => { stopped = true; });
-      for (;;) {
-        if (stopped) return new Promise(() => {});
-        const result = await rpc('import_result', { p_token: token });
-        if (result) return result;
-        if (Date.now() - started > 10 * 60 * 1000) {
-          throw new Error('Trackman Insights didn\'t pick up the shots. Check that it is open in the other ' +
-            'tab and that you are logged in there, then press Send again.');
-        }
-        if (!hinted && Date.now() - started > 15000) {
-          hinted = true;
-          status('Waiting for Trackman Insights. If it asks you to log in, do that in the new tab.');
-        }
-        await sleep(1500);
-      }
-    }
 
     const buttons = () => [...panel.querySelectorAll('footer button, .bar button')];
     async function busy(task) {
@@ -511,34 +448,6 @@
       finally { buttons().forEach((b) => { b.disabled = false; }); }
     }
 
-    $('[data-send]').onclick = () => {
-      const ids = selected();
-      if (!ids.length) return status('Select at least one session first.', true);
-      const token = crypto.randomUUID();
-      // Opened straight from the click: browsers block pop-ups that open after waiting on the network.
-      // The returned window can't be used (the portal cuts the link); null means it was blocked.
-      const win = window.open(`${APP_ORIGIN}/#import=${token}`, APP_WINDOW);
-      if (!win) {
-        return status('Your browser blocked the new tab. Allow pop-ups for portal.trackmangolf.com and press ' +
-          'Send again, or use "Download CSV instead".', true);
-      }
-      busy(async () => {
-        const details = await fetchDetails(ids, (done, total) => status(`Fetching sessions from Trackman… ${done}/${total}`));
-        const csv = toCsv(shotRows(details));
-        if (!csv) throw new Error('The selected sessions have no shot data.');
-        status('Sending to Trackman Insights…');
-        await rpc('stash_import', { p_token: token, p_csv: csv });
-        status('Importing in Trackman Insights…');
-        const msg = await waitForResult(token);
-        if (!msg.ok) throw new Error('Trackman Insights couldn\'t import the shots: ' + msg.message);
-        saveKnown(msg.username, msg.sessions);
-        known = loadKnown() || { username: msg.username, sessions: msg.sessions };
-        markImported({ check: true });
-        status(`Done: ${msg.added} new shots in ${msg.newSessions} new sessions, ${msg.updated} already stored ` +
-          'shots updated. Your data is open in the Trackman Insights tab.');
-      });
-    };
-
     $('[data-download]').onclick = () => {
       const ids = selected();
       if (!ids.length) return status('Select at least one session first.', true);
@@ -547,6 +456,9 @@
         const rows = shotRows(details);
         if (!rows.length) throw new Error('The selected sessions have no shot data.');
         download(`trackman-shots-${new Date().toISOString().slice(0, 10)}.csv`, toCsv(rows));
+        saveDownloaded(ids);
+        downloaded = loadDownloaded();
+        markDownloaded({ check: false });
         status(`Downloaded ${rows.length} shots from ${details.length} sessions. Upload the file in Trackman Insights.`);
       });
     };

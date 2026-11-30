@@ -1,22 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import source from '../export/trackman-export.js?raw'
 import minified from '../export/trackman-export.js?minified'
-import { loadInviteCode } from '../lib/db'
 
 const PORTAL_URL = 'https://portal.trackmangolf.com/player/activities'
 
-/**
- * The bookmark's URL: the export script, pointed at this app and its database. It carries the
- * invite code (like the device link), so a new code means dragging a new bookmark.
- */
+/** The bookmark's URL: the export script. */
 function bookmarkletUrl(): string {
-  const code = minified
-    .replaceAll('__APP_ORIGIN__', location.origin)
-    .replaceAll('__SUPABASE_URL__', import.meta.env.VITE_SUPABASE_URL ?? '')
-    .replaceAll('__SUPABASE_KEY__', import.meta.env.VITE_SUPABASE_ANON_KEY ?? '')
-    .replaceAll('__INVITE_CODE__', loadInviteCode() ?? '')
   // `void 0` so the browser doesn't replace the portal page with the script's result.
-  return 'javascript:' + encodeURIComponent(`${code};void 0`)
+  return 'javascript:' + encodeURIComponent(`${minified};void 0`)
 }
 
 export function ExportGuide({ onUpload }: { onUpload: () => void }) {
@@ -37,7 +28,7 @@ export function ExportGuide({ onUpload }: { onUpload: () => void }) {
           <h2>Get your shots from Trackman</h2>
           <p className="muted">
             Trackman has no export button, so you add a bookmark that does it for you. You set it up once. After that,
-            importing new sessions is one click on the Trackman portal. Use a computer (Chrome, Edge, Safari or
+            you download new sessions from the Trackman portal and upload the file here. Use a computer (Chrome, Edge, Safari or
             Firefox).
           </p>
         </header>
@@ -82,10 +73,18 @@ export function ExportGuide({ onUpload }: { onUpload: () => void }) {
           </li>
           <li>
             <strong>
-              Press <em>Send to Trackman Insights</em>.
+              Press <em>Download CSV</em>.
             </strong>{' '}
-            This app opens in a new tab and imports the shots. Sessions you already have are just updated, so sending
-            too many does no harm.
+            A file with the shots of the selected sessions is saved to your Downloads folder.
+          </li>
+          <li>
+            <strong>Upload the file here</strong> with <em>Upload CSV</em> at the top, or drop it on this page. Sessions
+            you already have are just updated, so uploading too many does no harm.
+            <div className="guide-actions">
+              <button className="ghost" onClick={onUpload}>
+                Upload CSV
+              </button>
+            </div>
           </li>
         </ol>
       </section>
@@ -100,28 +99,15 @@ export function ExportGuide({ onUpload }: { onUpload: () => void }) {
             page (for example "All"). Don't use the menu on the left, as that reloads the page and closes the panel.
           </li>
           <li>
-            <strong>"Your browser blocked the new tab":</strong> allow pop-ups for portal.trackmangolf.com and press Send
-            again.
-          </li>
-          <li>
-            <strong>"This bookmark is out of date":</strong> the invite link has changed. Delete the old bookmark and
-            drag the button above to the bookmarks bar again.
-          </li>
-          <li>
             <strong>"Login expired":</strong> reload the Trackman portal and click the bookmark again.
           </li>
           <li>
-            <strong>Nothing arrives here:</strong> press <em>Download CSV instead</em> in the panel and upload the file:
-            <div className="guide-actions">
-              <button className="ghost" onClick={onUpload}>
-                Upload CSV
-              </button>
-            </div>
+            <strong>"Select new" picks sessions you already have:</strong> the bookmark remembers what it downloaded on
+            this computer only. Uploading a session again does no harm.
           </li>
           <li>
-            The bookmark uses Trackman's unofficial API, which can change without notice. It only talks to Trackman and
-            to this app's database (the shots wait there for a few minutes until this tab picks them up), and your
-            Trackman login never leaves the Trackman tab.{' '}
+            The bookmark uses Trackman's unofficial API, which can change without notice. It only talks to Trackman,
+            and your Trackman login never leaves the Trackman tab.{' '}
             <button className="link" onClick={() => setShowScript((s) => !s)}>
               {showScript ? 'Hide the code' : 'Show the code'}
             </button>

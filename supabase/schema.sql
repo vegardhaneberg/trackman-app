@@ -69,6 +69,13 @@ drop function if exists public.delete_session(text, text);
 drop function if exists public.clear_shots(text);
 drop function if exists public.save_filters(text, jsonb);
 
+-- A short-lived hand-off from the export bookmark to the app was removed; drop what it left.
+drop function if exists public.stash_import(text, uuid, text);
+drop function if exists public.take_import(text, uuid);
+drop function if exists public.finish_import(text, uuid, jsonb);
+drop function if exists public.import_result(text, uuid);
+drop table if exists public.imports;
+
 -- Raises SV401 for a wrong or missing code; the app then asks for the invite link again.
 create or replace function public.require_code(p_code text) returns void
 language plpgsql stable security definer set search_path = public as $$
@@ -212,71 +219,6 @@ begin
   update users set filters = p_filters where username = p_username;
 end $$;
 
--- Hand-off from the export bookmark to the app. The portal tab can't talk to the app tab directly
--- (the portal's Cross-Origin-Opener-Policy cuts the link), so the bookmark parks the CSV here under
--- a random token and opens the app with that token. The app takes the CSV, imports it as the user
--- who is logged in there, and leaves the result for the bookmark to collect. Rows expire after
--- 15 minutes.
-create table if not exists public.imports (
-  token      uuid primary key,
-  csv        text,
-  result     jsonb,
-  created_at timestamptz not null default now()
-);
-alter table public.imports enable row level security;
-revoke all on public.imports from anon, authenticated;
-
--- Bookmark: park a CSV.
-create or replace function public.stash_import(p_code text, p_token uuid, p_csv text) returns void
-language plpgsql security definer set search_path = public as $$
-begin
-  perform require_code(p_code);
-  if octet_length(p_csv) > 20000000 then
-    raise exception 'Too many shots to send at once. Select fewer sessions and send them in turns.' using errcode = 'SV413';
-  end if;
-  delete from imports where created_at < now() - interval '15 minutes';
-  if (select count(*) from imports) >= 10 then
-    raise exception 'Too many imports at once. Try again in a few minutes.' using errcode = 'SV429';
-  end if;
-  insert into imports (token, csv) values (p_token, p_csv);
-end $$;
-
--- App: take the CSV (once). Null while the bookmark is still fetching, or if it was already taken.
-create or replace function public.take_import(p_code text, p_token uuid) returns text
-language plpgsql security definer set search_path = public as $$
-declare
-  v text;
-begin
-  perform require_code(p_code);
-  select csv into v from imports where token = p_token for update;
-  if v is not null then
-    update imports set csv = null where token = p_token;
-  end if;
-  return v;
-end $$;
-
--- App: leave the outcome for the bookmark.
-create or replace function public.finish_import(p_code text, p_token uuid, p_result jsonb) returns void
-language plpgsql security definer set search_path = public as $$
-begin
-  perform require_code(p_code);
-  if octet_length(p_result::text) > 1000000 then
-    raise exception 'Import result is too large.' using errcode = 'SV413';
-  end if;
-  update imports set result = p_result where token = p_token;
-end $$;
-
--- Bookmark: collect the outcome (once). Null until the app has finished.
-create or replace function public.import_result(p_code text, p_token uuid) returns jsonb
-language plpgsql security definer set search_path = public as $$
-declare
-  v jsonb;
-begin
-  perform require_code(p_code);
-  delete from imports where token = p_token and result is not null returning result into v;
-  return v;
-end $$;
-
 -- Only the app-facing functions are callable through the API; the require_* helpers are internal.
 revoke execute on function public.require_code(text), public.require_user(text) from public, anon, authenticated;
 -- Explicit grants, so this works even when the project doesn't auto-grant API access.
@@ -289,9 +231,5 @@ grant execute on function
   public.replace_shots(text, text, jsonb),
   public.delete_session(text, text, text),
   public.clear_shots(text, text),
-  public.save_filters(text, text, jsonb),
-  public.stash_import(text, uuid, text),
-  public.take_import(text, uuid),
-  public.finish_import(text, uuid, jsonb),
-  public.import_result(text, uuid)
+  public.save_filters(text, text, jsonb)
 to anon;
