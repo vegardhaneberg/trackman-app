@@ -1,37 +1,32 @@
 /**
- * Receives shots from the export bookmarklet running on the Trackman portal.
+ * Receives shots from the export bookmark running on the Trackman portal.
  *
- * The bookmarklet opens this app at `#from-trackman=<portal origin>`. Protocol (postMessage, every
- * message tagged with `source`):
- *   app → portal  ready     { username, sessions }   on connect, and in answer to every `hello`
- *   portal → app  hello                              until the app answers (it may be on the login screen)
- *   portal → app  progress  { done, total }          while the bookmarklet fetches sessions
- *   portal → app  shots     { csv }                  the same CSV the upload reads
- *   app → portal  imported  { added, newSessions, updated, username, sessions } | failed { message }
- * `sessions` (id, kind, time) lets the bookmarklet mark what is already imported next time.
+ * The portal sends a Cross-Origin-Opener-Policy header, so the tab it opens can't reach it (no
+ * `window.opener`, no postMessage). The hand-off goes through Supabase instead:
+ *   1. The bookmark opens this app at `#import=<random token>`.
+ *   2. It fetches the selected sessions and parks the CSV with `stash_import(token, csv)`.
+ *   3. The app polls `take_import(token)` until the CSV is there, imports it as the logged-in user,
+ *      and leaves the outcome with `finish_import(token, result)`:
+ *        { ok: true, username, added, newSessions, updated, sessions } | { ok: false, message }
+ *      `sessions` (id, kind, time) lets the bookmark mark what is already imported next time.
+ *   4. The bookmark polls `import_result(token)` and shows the outcome in its panel.
+ * Every call needs the invite code, which the bookmark has baked in.
  */
+import { finishImport, takeImport } from './db'
 import type { Session } from './types'
 
-const PORTAL_ORIGIN = /^https:\/\/([a-z0-9-]+\.)*trackmangolf\.com$/
-const HASH_PREFIX = '#from-trackman='
-/** The CSV of a whole history is a few MB; refuse anything absurd. */
-const MAX_CSV_LENGTH = 50_000_000
+const HASH_PREFIX = '#import='
+const TOKEN_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+const POLL_MS = 1500
+/** Fetching a long history from Trackman can take a few minutes. */
+const GIVE_UP_MS = 10 * 60 * 1000
 
-let portal: { win: Window; origin: string } | null = null
-
-export type BridgeStatus = 'none' | 'connected' | 'no-opener'
-
-/**
- * Called once before the first render. Remembers the Trackman tab that opened the app and removes
- * the hash, so a reload doesn't try to connect again.
- */
-export function takeBridgeFromUrl(): BridgeStatus {
-  if (!location.hash.startsWith(HASH_PREFIX)) return 'none'
-  const origin = decodeURIComponent(location.hash.slice(HASH_PREFIX.length))
+/** Reads `#import=<token>` and removes it, so a reload doesn't wait for the same import again. */
+export function takeImportTokenFromUrl(): string | null {
+  if (!location.hash.startsWith(HASH_PREFIX)) return null
+  const token = location.hash.slice(HASH_PREFIX.length).toLowerCase()
   history.replaceState(null, '', location.pathname + location.search)
-  if (!PORTAL_ORIGIN.test(origin) || !window.opener) return 'no-opener'
-  portal = { win: window.opener as Window, origin }
-  return 'connected'
+  return TOKEN_PATTERN.test(token) ? token : null
 }
 
 export type SessionRef = Pick<Session, 'id' | 'kind' | 'time'>
@@ -43,48 +38,70 @@ export interface ImportSummary {
   sessions: SessionRef[]
 }
 
-export interface BridgeHandlers {
-  sessions: () => SessionRef[]
-  onProgress: (done: number, total: number) => void
+export interface ReceiveHandlers {
+  /** The CSV isn't there yet (called once). */
+  onWaiting: () => void
   onCsv: (csv: string) => Promise<ImportSummary>
+  /** Nothing arrived in time, or the server couldn't be reached. */
+  onError: (message: string) => void
+  /** Called once when the hand-off is over, whatever the outcome. */
+  onDone: () => void
 }
 
-/** Starts listening to the Trackman tab, if the app was opened by the bookmarklet. Returns a cleanup. */
-export function connectToPortal(username: string, handlers: BridgeHandlers): (() => void) | undefined {
-  if (!portal) return undefined
-  const { win, origin } = portal
-  const send = (msg: Record<string, unknown>) => {
+/** Waits for the bookmark's CSV, imports it and reports back. Returns a cleanup that stops waiting. */
+export function receiveFromPortal(token: string, username: string, handlers: ReceiveHandlers): () => void {
+  let stopped = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const started = Date.now()
+  let waiting = false
+
+  async function poll() {
+    if (stopped) return
+    let csv: string | null
     try {
-      win.postMessage({ source: 'trackman-insights', ...msg }, origin)
-    } catch {
-      // The Trackman tab is gone.
+      csv = await takeImport(token)
+    } catch (e) {
+      if (stopped) return
+      handlers.onError(e instanceof Error ? e.message : String(e))
+      handlers.onDone()
+      return
     }
-  }
-  const ready = () => send({ type: 'ready', username, sessions: handlers.sessions() })
-  let importing = false
-
-  async function onMessage(e: MessageEvent) {
-    if (e.source !== win || e.origin !== origin) return
-    const d: unknown = e.data
-    if (!d || typeof d !== 'object' || (d as { source?: unknown }).source !== 'trackman-export') return
-    const msg = d as { type?: unknown; done?: unknown; total?: unknown; csv?: unknown }
-    if (msg.type === 'hello') ready()
-    else if (msg.type === 'progress' && typeof msg.done === 'number' && typeof msg.total === 'number')
-      handlers.onProgress(msg.done, msg.total)
-    else if (msg.type === 'shots' && typeof msg.csv === 'string' && msg.csv.length <= MAX_CSV_LENGTH && !importing) {
-      importing = true
-      try {
-        const summary = await handlers.onCsv(msg.csv)
-        send({ type: 'imported', username, ...summary })
-      } catch (err) {
-        send({ type: 'failed', message: err instanceof Error ? err.message : String(err) })
-      } finally {
-        importing = false
+    if (csv === null) {
+      if (stopped) return
+      if (!waiting) {
+        waiting = true
+        handlers.onWaiting()
       }
+      if (Date.now() - started > GIVE_UP_MS) {
+        handlers.onError(
+          'Nothing arrived from the Trackman tab. Press "Send to Trackman Insights" there again, or use ' +
+            '"Download CSV instead" and upload the file here.',
+        )
+        handlers.onDone()
+      } else {
+        timer = setTimeout(poll, POLL_MS)
+      }
+      return
     }
+    // The CSV has been taken and can't be taken again, so import it even if this hand-off was
+    // stopped while the request was in flight (React StrictMode does that on purpose).
+    let result: Record<string, unknown>
+    try {
+      result = { ok: true, username, ...(await handlers.onCsv(csv)) }
+    } catch (e) {
+      result = { ok: false, message: e instanceof Error ? e.message : String(e) }
+    }
+    try {
+      await finishImport(token, result)
+    } catch {
+      // The shots are imported; only the Trackman panel misses the summary.
+    }
+    handlers.onDone()
   }
 
-  window.addEventListener('message', onMessage)
-  ready()
-  return () => window.removeEventListener('message', onMessage)
+  poll()
+  return () => {
+    stopped = true
+    clearTimeout(timer)
+  }
 }

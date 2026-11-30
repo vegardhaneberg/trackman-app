@@ -6,10 +6,12 @@
  * Trackman Insights in a new tab, which imports them.
  *
  * - Uses the login you already have in the portal. The token never leaves this browser tab.
- * - Talks only to Trackman's own API (the one the portal uses) and to the Trackman Insights tab it
- *   opens, via postMessage.
- * - The Trackman Insights page turns this file into the bookmark and replaces __APP_ORIGIN__ with its
- *   own origin.
+ * - Talks only to Trackman's own API (the one the portal uses) and to Trackman Insights' database.
+ *   The portal's Cross-Origin-Opener-Policy cuts the link to the tab it opens, so the shots go
+ *   through the database: they are parked under a random token, the new tab picks them up with
+ *   that token, and leaves the result there for this panel (see app/src/lib/bridge.ts).
+ * - The Trackman Insights page turns this file into the bookmark and replaces __APP_ORIGIN__,
+ *   __SUPABASE_URL__, __SUPABASE_KEY__ (the public key) and __INVITE_CODE__.
  *
  * Units from the API: speeds in m/s, distances in meters, spin in rpm, angles in degrees.
  * Unofficial: uses Trackman's private API, which can change without notice.
@@ -18,6 +20,9 @@
   'use strict';
 
   const APP_ORIGIN = '__APP_ORIGIN__';
+  const SUPABASE_URL = '__SUPABASE_URL__';
+  const SUPABASE_KEY = '__SUPABASE_KEY__';
+  const INVITE_CODE = '__INVITE_CODE__';
   const APP_WINDOW = 'trackman-insights-import'; // reuse one tab across runs
   const KNOWN_KEY = 'trackman-insights:known';   // sessions the app had at the last sync (portal localStorage)
   const PAGE_SIZE = 50;                          // activities per API page
@@ -453,42 +458,49 @@
     $('[data-none]').onclick = () => { boxes().forEach((b) => { b.checked = false; }); updateCount(); };
     $('tbody').onchange = updateCount;
 
-    // ---------- 8. Talking to the Trackman Insights tab ----------
-    // Messages are only accepted from the tab this panel opened, on the app's origin.
-    function listenTo(win, onMessage) {
-      const handler = (e) => {
-        if (e.source !== win || e.origin !== APP_ORIGIN || e.data?.source !== 'trackman-insights') return;
-        onMessage(e.data);
-      };
-      window.addEventListener('message', handler);
-      const stop = () => window.removeEventListener('message', handler);
-      cleanups.push(stop);
-      return stop;
-    }
-    // Resolves with the first message of one of `types`; rejects if the tab is closed. Says hello every
-    // second so a tab that loaded before we listened (or is still on the login screen) answers.
-    function waitFor(win, types, onSlow) {
-      return new Promise((resolve, reject) => {
-        const started = Date.now();
-        let slowShown = false;
-        const stop = listenTo(win, (msg) => {
-          if (!types.includes(msg.type)) return;
-          done();
-          resolve(msg);
+    // ---------- 8. Handing the shots to Trackman Insights (through its database) ----------
+    async function rpc(fn, args) {
+      let res;
+      try {
+        res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${fn}`, {
+          method: 'POST',
+          headers: { apikey: SUPABASE_KEY, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ p_code: INVITE_CODE, ...args }),
         });
-        const timer = setInterval(() => {
-          if (win.closed) {
-            done();
-            reject(new Error('Couldn\'t reach the Trackman Insights tab (it was closed or the browser kept them ' +
-              'apart). Use "Download CSV instead" and upload the file in Trackman Insights.'));
-            return;
-          }
-          try { win.postMessage({ source: 'trackman-export', type: 'hello' }, APP_ORIGIN); } catch {}
-          if (!slowShown && onSlow && Date.now() - started > 15000) { slowShown = true; onSlow(); }
-        }, 1000);
-        function done() { clearInterval(timer); stop(); }
-        cleanups.push(done);
-      });
+      } catch {
+        throw new Error('Couldn\'t reach Trackman Insights from this page. Use "Download CSV instead" and ' +
+          'upload the file in Trackman Insights.');
+      }
+      const body = await res.json().catch(() => null);
+      if (res.ok) return body;
+      if (body?.code === 'SV401') {
+        throw new Error('This bookmark is out of date (the invite link changed). Open Trackman Insights, ' +
+          'go to "How to export" and drag the new bookmark to the bookmarks bar.');
+      }
+      throw new Error(body?.code?.startsWith('SV') ? body.message
+        : `Trackman Insights' server failed (${body?.message || res.status}).`);
+    }
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    // Polls until the Trackman Insights tab has imported the shots. Gives up after 10 minutes.
+    async function waitForResult(token) {
+      const started = Date.now();
+      let hinted = false;
+      let stopped = false; // a second click on the bookmark replaces this panel
+      cleanups.push(() => { stopped = true; });
+      for (;;) {
+        if (stopped) return new Promise(() => {});
+        const result = await rpc('import_result', { p_token: token });
+        if (result) return result;
+        if (Date.now() - started > 10 * 60 * 1000) {
+          throw new Error('Trackman Insights didn\'t pick up the shots. Check that it is open in the other ' +
+            'tab and that you are logged in there, then press Send again.');
+        }
+        if (!hinted && Date.now() - started > 15000) {
+          hinted = true;
+          status('Waiting for Trackman Insights. If it asks you to log in, do that in the new tab.');
+        }
+        await sleep(1500);
+      }
     }
 
     const buttons = () => [...panel.querySelectorAll('footer button, .bar button')];
@@ -502,39 +514,23 @@
     $('[data-send]').onclick = () => {
       const ids = selected();
       if (!ids.length) return status('Select at least one session first.', true);
+      const token = crypto.randomUUID();
       // Opened straight from the click: browsers block pop-ups that open after waiting on the network.
-      const win = window.open(`${APP_ORIGIN}/#from-trackman=${encodeURIComponent(location.origin)}`, APP_WINDOW);
+      // The returned window can't be used (the portal cuts the link); null means it was blocked.
+      const win = window.open(`${APP_ORIGIN}/#import=${token}`, APP_WINDOW);
       if (!win) {
         return status('Your browser blocked the new tab. Allow pop-ups for portal.trackmangolf.com and press ' +
           'Send again, or use "Download CSV instead".', true);
       }
       busy(async () => {
-        let app = null;
-        let progress = { done: 0, total: ids.length };
-        const sendProgress = () => win.postMessage({ source: 'trackman-export', type: 'progress', ...progress }, APP_ORIGIN);
-        const ready = waitFor(win, ['ready'], () => {
-          if (!app) status('Waiting for Trackman Insights. If it asks you to log in, do that in the new tab.');
-        }).then((msg) => {
-          app = msg;
-          saveKnown(msg.username, msg.sessions);
-          sendProgress();
-          return msg;
-        });
-        ready.catch(() => {}); // reported below, after the fetch
-        const details = await fetchDetails(ids, (done, total) => {
-          progress = { done, total };
-          status(`Fetching sessions from Trackman… ${done}/${total}`);
-          if (app) sendProgress();
-        });
+        const details = await fetchDetails(ids, (done, total) => status(`Fetching sessions from Trackman… ${done}/${total}`));
         const csv = toCsv(shotRows(details));
         if (!csv) throw new Error('The selected sessions have no shot data.');
-        if (!app) status('Waiting for Trackman Insights. If it asks you to log in, do that in the new tab.');
-        await ready;
+        status('Sending to Trackman Insights…');
+        await rpc('stash_import', { p_token: token, p_csv: csv });
         status('Importing in Trackman Insights…');
-        const result = waitFor(win, ['imported', 'failed']);
-        win.postMessage({ source: 'trackman-export', type: 'shots', csv }, APP_ORIGIN);
-        const msg = await result;
-        if (msg.type === 'failed') throw new Error('Trackman Insights couldn\'t import the shots: ' + msg.message);
+        const msg = await waitForResult(token);
+        if (!msg.ok) throw new Error('Trackman Insights couldn\'t import the shots: ' + msg.message);
         saveKnown(msg.username, msg.sessions);
         known = loadKnown() || { username: msg.username, sessions: msg.sessions };
         markImported({ check: true });

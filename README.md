@@ -9,7 +9,7 @@ The full product spec, including every view and the reasoning behind it, is in [
 Trackman has no export, so the app gives you a **bookmarklet**: a bookmark that runs a small script on the Trackman portal.
 
 1. **Once:** open the app, go to **How to export**, and drag the **⛳ Trackman export** button to your bookmarks bar.
-2. **Each time:** log in at [portal.trackmangolf.com](https://portal.trackmangolf.com/activities) and click the bookmark. A panel lists your sessions, with new ones already selected.
+2. **Each time:** log in at [portal.trackmangolf.com](https://portal.trackmangolf.com/player/activities) and click the bookmark. A panel lists your sessions, with new ones already selected.
 3. Press **Send to Trackman Insights**. The app opens in a new tab and imports the shots. Sessions you already have are updated, not duplicated.
 
 If the two tabs can't talk to each other, press **Download CSV instead** in the panel and use **Upload CSV** in the app.
@@ -58,7 +58,7 @@ app/
     lib/
       parse.ts               Trackman CSV → shots, course-round de-duplication
       db.ts                  Supabase RPC calls, invite code, local preferences
-      bridge.ts              Receives shots from the bookmarklet (postMessage)
+      bridge.ts              Receives shots from the bookmarklet (relayed through Supabase)
       metrics.ts, stats.ts   Metric definitions, filtering and statistics
     export/
       trackman-export.js     The bookmarklet source (minified at build time)

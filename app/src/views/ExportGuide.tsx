@@ -1,12 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import source from '../export/trackman-export.js?raw'
 import minified from '../export/trackman-export.js?minified'
+import { loadInviteCode } from '../lib/db'
 
-const PORTAL_URL = 'https://portal.trackmangolf.com/activities'
+const PORTAL_URL = 'https://portal.trackmangolf.com/player/activities'
 
-/** The bookmark's URL: the export script, pointed at this app's origin. */
+/**
+ * The bookmark's URL: the export script, pointed at this app and its database. It carries the
+ * invite code (like the device link), so a new code means dragging a new bookmark.
+ */
 function bookmarkletUrl(): string {
-  const code = minified.replaceAll('__APP_ORIGIN__', location.origin)
+  const code = minified
+    .replaceAll('__APP_ORIGIN__', location.origin)
+    .replaceAll('__SUPABASE_URL__', import.meta.env.VITE_SUPABASE_URL ?? '')
+    .replaceAll('__SUPABASE_KEY__', import.meta.env.VITE_SUPABASE_ANON_KEY ?? '')
+    .replaceAll('__INVITE_CODE__', loadInviteCode() ?? '')
   // `void 0` so the browser doesn't replace the portal page with the script's result.
   return 'javascript:' + encodeURIComponent(`${code};void 0`)
 }
@@ -96,6 +104,10 @@ export function ExportGuide({ onUpload }: { onUpload: () => void }) {
             again.
           </li>
           <li>
+            <strong>"This bookmark is out of date":</strong> the invite link has changed. Delete the old bookmark and
+            drag the button above to the bookmarks bar again.
+          </li>
+          <li>
             <strong>"Login expired":</strong> reload the Trackman portal and click the bookmark again.
           </li>
           <li>
@@ -108,7 +120,8 @@ export function ExportGuide({ onUpload }: { onUpload: () => void }) {
           </li>
           <li>
             The bookmark uses Trackman's unofficial API, which can change without notice. It only talks to Trackman and
-            to this app, and your Trackman login never leaves the Trackman tab.{' '}
+            to this app's database (the shots wait there for a few minutes until this tab picks them up), and your
+            Trackman login never leaves the Trackman tab.{' '}
             <button className="link" onClick={() => setShowScript((s) => !s)}>
               {showScript ? 'Hide the code' : 'Show the code'}
             </button>

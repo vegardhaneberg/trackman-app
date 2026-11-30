@@ -16,7 +16,7 @@ import {
   takeInviteFromUrl,
 } from './lib/db'
 import { InviteRequired, Login } from './Login'
-import { connectToPortal, takeBridgeFromUrl, type ImportSummary } from './lib/bridge'
+import { receiveFromPortal, takeImportTokenFromUrl, type ImportSummary } from './lib/bridge'
 import { parseTrackmanCsv } from './lib/parse'
 import { applyFilters, sessionsOf } from './lib/stats'
 import { DEFAULT_FILTERS, type Filters, type Shot, type Tab } from './lib/types'
@@ -46,16 +46,24 @@ const TABS: [Tab, string][] = [
 
 // Before the first render, so the stored code and username are in place for the initial state.
 takeInviteFromUrl()
-// Opened by the export bookmarklet on the Trackman portal?
-const bridgeStatus = takeBridgeFromUrl()
+// Opened by the export bookmark on the Trackman portal?
+const initialImportToken = takeImportTokenFromUrl()
 
 export default function App() {
   const [hasCode, setHasCode] = useState(() => loadInviteCode() !== null)
   const [username, setUsername] = useState<string | null>(loadLastUsername)
+  // Kept up here so it survives the login screen: the import starts once someone is logged in.
+  const [importToken, setImportToken] = useState(initialImportToken)
+  const importDone = useCallback(() => setImportToken(null), [])
 
   useEffect(() => {
-    // An invite link opened in a tab that already runs the app only changes the hash.
+    // A link opened in a tab that already runs the app only changes the hash.
     const onHash = () => {
+      if (location.hash.startsWith('#import=')) {
+        const token = takeImportTokenFromUrl()
+        if (token) setImportToken(token)
+        return
+      }
       if (!location.hash.startsWith('#invite=')) return
       takeInviteFromUrl()
       setHasCode(loadInviteCode() !== null)
@@ -78,12 +86,30 @@ export default function App() {
   if (!hasCode) return <InviteRequired />
   if (!username) return <Login onLogin={switchUser} />
   // Keyed so switching user starts from a clean state.
-  return <UserApp key={username} username={username} onSwitchUser={logOut} />
+  return (
+    <UserApp
+      key={username}
+      username={username}
+      onSwitchUser={logOut}
+      importToken={importToken}
+      onImportDone={importDone}
+    />
+  )
 }
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
-function UserApp({ username, onSwitchUser }: { username: string; onSwitchUser: () => void }) {
+function UserApp({
+  username,
+  onSwitchUser,
+  importToken,
+  onImportDone,
+}: {
+  username: string
+  onSwitchUser: () => void
+  importToken: string | null
+  onImportDone: () => void
+}) {
   const [shots, setShots] = useState<Shot[] | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [filters, setFilters] = useState<Filters>(DEFAULT_FILTERS)
@@ -93,14 +119,7 @@ function UserApp({ username, onSwitchUser }: { username: string; onSwitchUser: (
   })
   const saveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [message, setMessage] = useState<{ text: string; error?: boolean } | null>(() =>
-    bridgeStatus === 'connected'
-      ? { text: 'Connected to Trackman. Waiting for your shots…' }
-      : bridgeStatus === 'no-opener'
-        ? {
-            text: 'Couldn\'t connect to the Trackman tab. Use "Download CSV instead" in the Trackman panel and upload the file here.',
-            error: true,
-          }
-        : null,
+    importToken ? { text: 'Waiting for your shots from the Trackman tab…' } : null,
   )
   const [dragging, setDragging] = useState(false)
   const fileInput = useRef<HTMLInputElement>(null)
@@ -181,19 +200,16 @@ function UserApp({ username, onSwitchUser }: { username: string; onSwitchUser: (
     }
   }
 
-  // The bridge is set up once the shots are loaded; the handlers go through a ref so it never
-  // holds a stale render's closures.
+  // The hand-off starts once the shots are loaded; the import goes through a ref so it never uses a
+  // stale render's closures.
   const importRef = useRef(importCsvs)
   useLayoutEffect(() => {
     importRef.current = importCsvs
   })
   const loaded = shots !== null
   useEffect(() => {
-    if (!loaded) return
-    return connectToPortal(username, {
-      sessions: () => sessionsOf(shotsRef.current ?? []).map(({ id, kind, time }) => ({ id, kind, time })),
-      onProgress: (done, total) =>
-        setMessage({ text: `Fetching sessions from Trackman… ${done}/${total}` }),
+    if (!loaded || !importToken) return
+    return receiveFromPortal(importToken, username, {
       onCsv: async (csv) => {
         setMessage({ text: 'Importing shots from Trackman…' })
         try {
@@ -203,8 +219,11 @@ function UserApp({ username, onSwitchUser }: { username: string; onSwitchUser: (
           throw e
         }
       },
+      onWaiting: () => setMessage({ text: 'Waiting for your shots from the Trackman tab…' }),
+      onError: (text) => setMessage({ text, error: true }),
+      onDone: onImportDone,
     })
-  }, [loaded, username])
+  }, [loaded, importToken, username, onImportDone])
 
   async function removeSession(id: string) {
     try {

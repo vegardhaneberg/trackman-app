@@ -119,6 +119,14 @@ export const clearShots = (username: string) => rpc('clear_shots', { p_username:
 export const saveFilters = (username: string, filters: Filters) =>
   rpc('save_filters', { p_username: username, p_filters: filters })
 
+// ---------- Hand-off from the export bookmark (see lib/bridge.ts) ----------
+
+/** The CSV the bookmark parked under this token, or null if it hasn't arrived (or was taken). */
+export const takeImport = (token: string) => rpc<string | null>('take_import', { p_token: token })
+
+export const finishImport = (token: string, result: Record<string, unknown>) =>
+  rpc('finish_import', { p_token: token, p_result: result })
+
 // ---------- Per-browser preferences (localStorage) ----------
 
 function readLocal(key: string): string | null {
