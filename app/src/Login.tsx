@@ -35,7 +35,7 @@ export function Login({ onLogin }: { onLogin: (username: string) => void }) {
 
   return (
     <div className="login">
-      <h1>Shot visualizer</h1>
+      <h1>Trackman Insights</h1>
       {confirmNew ? (
         <div className="login-card">
           <p>
@@ -92,7 +92,7 @@ export function Login({ onLogin }: { onLogin: (username: string) => void }) {
 export function InviteRequired() {
   return (
     <div className="login">
-      <h1>Shot visualizer</h1>
+      <h1>Trackman Insights</h1>
       <div className="login-card">
         <p>This app is invite-only. Open the invite link you received to start using it.</p>
         <p className="muted small">

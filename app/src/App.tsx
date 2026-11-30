@@ -242,7 +242,7 @@ function UserApp({ username, onSwitchUser }: { username: string; onSwitchUser: (
       {uploadInput}
       <header className="top">
         <div className="brand">
-          <h1>Shot visualizer</h1>
+          <h1>Trackman Insights</h1>
           <span className="muted">
             Logged in as <strong>{username}</strong> ·{' '}
             <button className="link" onClick={onSwitchUser}>

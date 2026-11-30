@@ -1,4 +1,4 @@
-# Trackman Shot Visualizer — Spec (v1)
+# Trackman Insights — Spec (v1)
 
 Web app for a small circle of friends. Upload a Trackman CSV export, explore every shot. Each user's shots are stored on a server under their username, so they follow the user across devices and browsers.
 

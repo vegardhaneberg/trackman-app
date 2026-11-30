@@ -1,4 +1,4 @@
--- Shot Visualizer: Supabase schema.
+-- Trackman Insights: Supabase schema.
 -- Run once in the Supabase SQL editor (safe to re-run: functions are replaced, tables created if missing).
 --
 -- Users are identified by username only, with no password. The tables are not reachable
